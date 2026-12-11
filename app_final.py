@@ -74,8 +74,13 @@ hr{border-color:#1e2240 !important;}
 </style>""", unsafe_allow_html=True)
 
 # ── CONSTANTS ─────────────────────────────────────────────────────────────────
-BASE_DIR   = os.path.dirname(os.path.abspath(__file__))
-MODEL_PATH = os.path.join(BASE_DIR, "model", "sign_model.h5")
+BASE_DIR        = os.path.dirname(os.path.abspath(__file__))
+_PRIMARY_MODEL  = os.path.join(BASE_DIR, "model", "sign_model.h5")
+_FALLBACK_MODEL = os.path.join(BASE_DIR, "sign_model.h5")
+MODEL_PATH = (
+    _PRIMARY_MODEL if os.path.exists(_PRIMARY_MODEL)
+    else (_FALLBACK_MODEL if os.path.exists(_FALLBACK_MODEL) else None)
+)
 
 LABELS = [
     "accident","breathe","can","drink",
@@ -90,7 +95,7 @@ SIGN_GUIDE = {
     "breathe"  : ("🫁", "Place open hand on chest, move it in and out slowly — like breathing."),
     "can"      : ("✊", "Both hands in fists, move them downward firmly at the same time."),
     "drink"    : ("🥤", "Curve hand like holding a cup, tilt it up toward your mouth."),
-    "family"   : ("👨‍👩‍👧", "Both hands make 'F' shape, touch thumbs together then circle outward."),
+    "family"   : ("👨👩👧", "Both hands make 'F' shape, touch thumbs together then circle outward."),
     "go"       : ("👉", "Both index fingers point forward, then bend away from body."),
     "help"     : ("🤝", "Place one fist on a flat palm, then lift both hands upward together."),
     "lonely"   : ("😔", "One index finger circles slowly in front of your face."),
@@ -131,6 +136,10 @@ def build_sentence(words):
 # ── LOAD MODEL ────────────────────────────────────────────────────────────────
 @st.cache_resource(show_spinner="Loading AI model…")
 def load_ai():
+    if MODEL_PATH is None or not os.path.exists(MODEL_PATH):
+        raise FileNotFoundError(
+            f"Model file not found. Checked '{_PRIMARY_MODEL}' and '{_FALLBACK_MODEL}'."
+        )
     mdl  = load_model(MODEL_PATH)
     # FIX 1 — warm up: run dummy prediction so first real one is not garbage
     input_size = mdl.input_shape[1]
@@ -165,6 +174,7 @@ def speak(text: str):
 
 # ── SPEECH RECOGNITION ────────────────────────────────────────────────────────
 def record_and_recognise(duration=5):
+    tmp = None
     try:
         fs    = 16000
         audio = sd.rec(int(duration*fs), samplerate=fs, channels=1, dtype="int16")
@@ -181,6 +191,12 @@ def record_and_recognise(duration=5):
         return "⚠️ Google Speech unavailable — check internet."
     except Exception as ex:
         return f"⚠️ Error: {ex}"
+    finally:
+        if tmp and os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
 
 # ── SESSION STATE ─────────────────────────────────────────────────────────────
 for k, v in dict(words=[], sentence="", history=[],
@@ -276,8 +292,8 @@ if st.session_state.mode == "guide":
         (3,  ["can","help","now"],       "Can someone help me now?",         "🚨"),
         (4,  ["we","drink","now"],       "We want to drink now.",            "🏠"),
         (5,  ["go","store","now"],       "Let's go to the store now.",       "🏠"),
-        (6,  ["mother","help","now"],    "Mother, please help me now.",      "👨‍👩‍👧"),
-        (7,  ["family","support","now"], "I need my family's support now.",  "👨‍👩‍👧"),
+        (6,  ["mother","help","now"],    "Mother, please help me now.",      "👨👩👧"),
+        (7,  ["family","support","now"], "I need my family's support now.",  "👨👩👧"),
         (8,  ["lonely","help","now"],    "I feel lonely, please help me.",   "💬"),
         (9,  ["who","can","help"],       "Who can help me?",                 "💬"),
         (10, ["what","wrong","now"],     "What is wrong right now?",         "💬"),
@@ -303,8 +319,11 @@ if st.session_state.mode == "guide":
 elif st.session_state.mode == "sign":
 
     if not MODEL_OK:
-        st.error(f"❌ Model not found: {MODEL_PATH}")
-        st.info("Run `python train_model.py` then restart.")
+        st.error(
+            f"❌ Model not found. Checked `{_PRIMARY_MODEL}` and `{_FALLBACK_MODEL}`. "
+            f"Details: {_model_err}"
+        )
+        st.info("Place `sign_model.h5` in the repository root or `model/sign_model.h5`, or run `python train_model.py` then restart.")
         st.stop()
 
     col_cam, col_panel = st.columns([3,2], gap="large")
@@ -367,6 +386,7 @@ elif st.session_state.mode == "sign":
     if start_btn:
         cap = cv2.VideoCapture(0)
         if not cap.isOpened():
+            cap.release()
             st.error("❌ Camera not found.")
             st.stop()
 
@@ -378,145 +398,146 @@ elif st.session_state.mode == "sign":
         status_ph    = st.empty()
         status_ph.success("✅ Camera running — show a sign!")
 
-        while cap.isOpened():
-            ret, frame = cap.read()
-            if not ret:
-                break
+        try:
+            while cap.isOpened():
+                ret, frame = cap.read()
+                if not ret:
+                    break
 
-            frame_count += 1
-            frame = cv2.flip(frame, 1)
-            img   = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            h, w  = img.shape[:2]
+                frame_count += 1
+                frame = cv2.flip(frame, 1)
+                img   = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                h, w  = img.shape[:2]
 
-            # FIX 1 — WARMUP: skip first N frames, model stabilises
-            if frame_count <= WARMUP_F:
-                left = WARMUP_F - frame_count + 1
-                cv2.rectangle(img, (0,0), (w,h), (10,10,20), -1)
-                cv2.putText(img, "Warming up…",
-                    (w//2-130, h//2-20), cv2.FONT_HERSHEY_SIMPLEX,
-                    1.2, (180,140,255), 3)
-                cv2.putText(img, f"Ready in {left} frames",
-                    (w//2-155, h//2+30), cv2.FONT_HERSHEY_SIMPLEX,
-                    0.9, (100,80,160), 2)
-                warmup_ph.markdown(
-                    f"<div class='warmup-bar'>⏳ Warming up — "
-                    f"<b>{left}</b> frames left. Hold still.</div>",
-                    unsafe_allow_html=True)
+                # FIX 1 — WARMUP: skip first N frames, model stabilises
+                if frame_count <= WARMUP_F:
+                    left = WARMUP_F - frame_count + 1
+                    cv2.rectangle(img, (0,0), (w,h), (10,10,20), -1)
+                    cv2.putText(img, "Warming up…",
+                        (w//2-130, h//2-20), cv2.FONT_HERSHEY_SIMPLEX,
+                        1.2, (180,140,255), 3)
+                    cv2.putText(img, f"Ready in {left} frames",
+                        (w//2-155, h//2+30), cv2.FONT_HERSHEY_SIMPLEX,
+                        0.9, (100,80,160), 2)
+                    warmup_ph.markdown(
+                        f"<div class='warmup-bar'>⏳ Warming up — "
+                        f"<b>{left}</b> frames left. Hold still.</div>",
+                        unsafe_allow_html=True)
+                    FRAME_WIN.image(img, channels="RGB", use_container_width=True)
+                    time.sleep(0.03)
+                    continue
+                else:
+                    warmup_ph.empty()
+
+                res = hand_det.process(img)
+
+                if res.multi_hand_landmarks:
+                    # ── Draw all detected hands ───────────────────────
+                    for hl in res.multi_hand_landmarks:
+                        mp_draw.draw_landmarks(
+                            img, hl, mp_hands.HAND_CONNECTIONS,
+                            mp_draw.DrawingSpec(color=(233,69,96),   thickness=2, circle_radius=4),
+                            mp_draw.DrawingSpec(color=(255,255,255), thickness=1))
+
+                    # ── Build 2-hand feature vector (126 dims) ────────
+                    # Slot Right=zeros, Left=zeros — fill what's detected
+                    hand_feats = {
+                        "Right": np.zeros(63, dtype=np.float32),
+                        "Left" : np.zeros(63, dtype=np.float32),
+                    }
+                    for idx, hl in enumerate(res.multi_hand_landmarks):
+                        if idx >= 2:
+                            break
+                        if res.multi_handedness:
+                            side = res.multi_handedness[idx].classification[0].label
+                        else:
+                            side = "Right" if idx == 0 else "Left"
+                        hand_feats[side] = np.array(
+                            [[p.x,p.y,p.z] for p in hl.landmark],
+                            dtype=np.float32).flatten()
+
+                    # Combine right+left → 126 features
+                    features = np.concatenate([
+                        hand_feats["Right"], hand_feats["Left"]
+                    ]).reshape(1, -1)
+
+                    # Auto-handle old 1-hand model (63) vs new 2-hand (126)
+                    input_size = ai_model.input_shape[1]
+                    if input_size == 63:
+                        features = hand_feats["Right"].reshape(1,-1)  # fallback
+
+                    pred = ai_model.predict(features, verbose=0)
+                    cls  = int(np.argmax(pred))
+                    conf = float(np.max(pred))
+                    lbl  = LABELS[cls]
+
+                    if True:  # always enter (was: for hl in ...)
+
+                        if conf >= CONF:
+                            # FIX 1 — reset counter when sign CHANGES
+                            if lbl == stable_label:
+                                stable_count += 1
+                            else:
+                                stable_label = lbl
+                                stable_count = 1   # must prove itself again
+
+                            now = time.time()
+                            if (stable_count >= STABILITY
+                                    and lbl != last_word
+                                    and (now - last_time) >= COOLDOWN):
+                                last_word    = lbl
+                                last_time    = now
+                                stable_count = 0
+                                st.session_state.words.append(lbl)
+                                st.session_state.total_words += 1
+                                if len(st.session_state.words) >= MAX_W:
+                                    s = build_sentence(st.session_state.words)
+                                    st.session_state.sentence = s
+                                    st.session_state.history.append(s)
+                                    st.session_state.total_sent += 1
+                                    st.session_state.words = []
+                                    speak(s)
+
+                            # Overlay — top bar
+                            cv2.rectangle(img, (0,0), (w,82), (13,15,28), -1)
+                            cv2.putText(img, lbl.upper(),
+                                (12,48), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (233,69,96), 3)
+                            # FIX 1 — show lock progress bar so user knows when sign is captured
+                            lock_pct = min(stable_count/STABILITY, 1.0)
+                            lock_bar = int(lock_pct*(w-24))
+                            cv2.putText(img,
+                                f"Conf:{conf*100:.0f}%   Lock:{stable_count}/{STABILITY}",
+                                (12,68), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (160,170,200), 1)
+                            cv2.rectangle(img, (12,72), (w-12,80), (30,35,60), -1)
+                            bar_col = (46,204,113) if lock_pct>=1.0 else (233,69,96)
+                            cv2.rectangle(img, (12,72), (12+lock_bar,80), bar_col, -1)
+
+                            wtxt = "  ›  ".join(st.session_state.words) or "—"
+                            cv2.rectangle(img, (0,h-46), (w,h), (13,15,28), -1)
+                            cv2.putText(img, wtxt,
+                                (12,h-14), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255,220,80), 2)
+                        else:
+                            # FIX 1 — low conf resets counter so stale sign doesn't sneak in
+                            stable_count = 0
+                            stable_label = ""
+                            cv2.rectangle(img, (0,0), (w,55), (13,15,28), -1)
+                            cv2.putText(img, f"Hold sign steady…  {conf*100:.0f}%",
+                                (12,36), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (90,120,200), 2)
+                else:
+                    stable_count = 0
+                    stable_label = ""
+                    last_word    = ""
+                    cv2.putText(img, "Show your hand to the camera",
+                        (12,40), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (60,70,140), 2)
+
+                _render_words(word_box)
+                _render_sentence(sent_box)
+                _render_history(hist_box, st.session_state.history)
                 FRAME_WIN.image(img, channels="RGB", use_container_width=True)
                 time.sleep(0.03)
-                continue
-            else:
-                warmup_ph.empty()
-
-            res = hand_det.process(img)
-
-            if res.multi_hand_landmarks:
-                # ── Draw all detected hands ───────────────────────
-                for hl in res.multi_hand_landmarks:
-                    mp_draw.draw_landmarks(
-                        img, hl, mp_hands.HAND_CONNECTIONS,
-                        mp_draw.DrawingSpec(color=(233,69,96),   thickness=2, circle_radius=4),
-                        mp_draw.DrawingSpec(color=(255,255,255), thickness=1))
-
-                # ── Build 2-hand feature vector (126 dims) ────────
-                # Slot Right=zeros, Left=zeros — fill what's detected
-                hand_feats = {
-                    "Right": np.zeros(63, dtype=np.float32),
-                    "Left" : np.zeros(63, dtype=np.float32),
-                }
-                for idx, hl in enumerate(res.multi_hand_landmarks):
-                    if idx >= 2:
-                        break
-                    if res.multi_handedness:
-                        side = res.multi_handedness[idx].classification[0].label
-                    else:
-                        side = "Right" if idx == 0 else "Left"
-                    hand_feats[side] = np.array(
-                        [[p.x,p.y,p.z] for p in hl.landmark],
-                        dtype=np.float32).flatten()
-
-                # Combine right+left → 126 features
-                features = np.concatenate([
-                    hand_feats["Right"], hand_feats["Left"]
-                ]).reshape(1, -1)
-
-                # Auto-handle old 1-hand model (63) vs new 2-hand (126)
-                input_size = ai_model.input_shape[1]
-                if input_size == 63:
-                    features = hand_feats["Right"].reshape(1,-1)  # fallback
-
-                pred = ai_model.predict(features, verbose=0)
-                cls  = int(np.argmax(pred))
-                conf = float(np.max(pred))
-                lbl  = LABELS[cls]
-
-                if True:  # always enter (was: for hl in ...)
-
-                    if conf >= CONF:
-                        # FIX 1 — reset counter when sign CHANGES
-                        if lbl == stable_label:
-                            stable_count += 1
-                        else:
-                            stable_label = lbl
-                            stable_count = 1   # must prove itself again
-
-                        now = time.time()
-                        if (stable_count >= STABILITY
-                                and lbl != last_word
-                                and (now - last_time) >= COOLDOWN):
-                            last_word    = lbl
-                            last_time    = now
-                            stable_count = 0
-                            st.session_state.words.append(lbl)
-                            st.session_state.total_words += 1
-                            if len(st.session_state.words) >= MAX_W:
-                                s = build_sentence(st.session_state.words)
-                                st.session_state.sentence = s
-                                st.session_state.history.append(s)
-                                st.session_state.total_sent += 1
-                                st.session_state.words = []
-                                speak(s)
-
-                        # Overlay — top bar
-                        cv2.rectangle(img, (0,0), (w,82), (13,15,28), -1)
-                        cv2.putText(img, lbl.upper(),
-                            (12,48), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (233,69,96), 3)
-                        # FIX 1 — show lock progress bar so user knows when sign is captured
-                        lock_pct = min(stable_count/STABILITY, 1.0)
-                        lock_bar = int(lock_pct*(w-24))
-                        cv2.putText(img,
-                            f"Conf:{conf*100:.0f}%   Lock:{stable_count}/{STABILITY}",
-                            (12,68), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (160,170,200), 1)
-                        cv2.rectangle(img, (12,72), (w-12,80), (30,35,60), -1)
-                        bar_col = (46,204,113) if lock_pct>=1.0 else (233,69,96)
-                        cv2.rectangle(img, (12,72), (12+lock_bar,80), bar_col, -1)
-
-                        wtxt = "  ›  ".join(st.session_state.words) or "—"
-                        cv2.rectangle(img, (0,h-46), (w,h), (13,15,28), -1)
-                        cv2.putText(img, wtxt,
-                            (12,h-14), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255,220,80), 2)
-                    else:
-                        # FIX 1 — low conf resets counter so stale sign doesn't sneak in
-                        stable_count = 0
-                        stable_label = ""
-                        cv2.rectangle(img, (0,0), (w,55), (13,15,28), -1)
-                        cv2.putText(img, f"Hold sign steady…  {conf*100:.0f}%",
-                            (12,36), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (90,120,200), 2)
-            else:
-                stable_count = 0
-                stable_label = ""
-                last_word    = ""
-                cv2.putText(img, "Show your hand to the camera",
-                    (12,40), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (60,70,140), 2)
-
-            _render_words(word_box)
-            _render_sentence(sent_box)
-            _render_history(hist_box, st.session_state.history)
-            FRAME_WIN.image(img, channels="RGB", use_container_width=True)
-            time.sleep(0.03)
-
-        cap.release()
-        status_ph.info("Camera stopped.")
+        finally:
+            cap.release()
+            status_ph.info("Camera stopped.")
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  MODE: VOICE → TEXT   (FIX 3)
