@@ -6,6 +6,7 @@ Command:  python train_model.py
 Output:   model/sign_model.h5
 """
 
+import os, sys
 import pandas as pd
 import numpy as np
 from sklearn.model_selection import train_test_split
@@ -16,11 +17,10 @@ from tensorflow.keras.layers import Dense, Dropout, BatchNormalization
 from tensorflow.keras.utils import to_categorical
 from tensorflow.keras.callbacks import EarlyStopping, ReduceLROnPlateau
 from tensorflow.keras.optimizers import Adam
-import os, sys
 
 # ── Config ────────────────────────────────────────
-DATA_PATH  = "data/dataset_filtered.csv"
-MODEL_PATH = "model/sign_model.h5"
+DATA_PATH   = "data/dataset_filtered.csv"
+MODEL_PATH  = "model/sign_model.h5"
 LABELS_PATH = "labels.py"
 
 AUGMENT_FACTOR = 6      # Har sample ko 6x augment karo (data kam hai)
@@ -34,6 +34,11 @@ print("=" * 55)
 
 # ── Step 1: Load Data ─────────────────────────────
 print("\n[1/6] Data load ho raha hai...")
+if not os.path.exists(DATA_PATH):
+    print(f"  ❌ Dataset file not found: '{DATA_PATH}'")
+    print("     Please place 'dataset_filtered.csv' inside 'data/' or run the dataset builder first.")
+    sys.exit(1)
+
 df = pd.read_csv(DATA_PATH)
 
 from labels import labels
@@ -41,8 +46,8 @@ print(f"  ✅ Rows     : {len(df)}")
 print(f"  ✅ Labels   : {len(labels)}")
 print(f"  ✅ Classes  : {labels}")
 
-# ── Step 2: Balance + Augment ─────────────────────
-print("\n[2/6] Data balance aur augment ho raha hai...")
+# ── Step 2: Train / Test Split (Leakage-Free) ─────
+print("\n[2/6] Train/test split ho raha hai (before augmentation)...")
 
 X_raw = df.drop("label", axis=1).values.astype(np.float32)
 y_raw = df["label"].values
@@ -51,23 +56,36 @@ le = LabelEncoder()
 le.fit(labels)
 y_enc = le.transform(y_raw)
 
-# Balance classes — upsample minority classes
+X_train_raw, X_test, y_train_enc, y_test_enc = train_test_split(
+    X_raw, y_enc,
+    test_size=0.15,
+    stratify=y_enc,
+    random_state=42
+)
+
+# ── Step 3: Balance + Augment (Train Only) ────────
+print("\n[3/6] Training data balance aur augment ho raha hai...")
+
+# Balance classes — upsample minority classes in X_train only
 X_balanced, y_balanced = [], []
-max_count = max([np.sum(y_enc == i) for i in range(len(labels))])
+max_count = max([np.sum(y_train_enc == i) for i in range(len(labels))])
 
 for i in range(len(labels)):
-    idx = np.where(y_enc == i)[0]
+    idx = np.where(y_train_enc == i)[0]
+    if len(idx) == 0:
+        continue
     if len(idx) < max_count:
         idx_up = resample(idx, replace=True, n_samples=max_count, random_state=42)
     else:
         idx_up = idx
-    X_balanced.append(X_raw[idx_up])
+    X_balanced.append(X_train_raw[idx_up])
     y_balanced.append(np.full(max_count, i))
 
 X_bal = np.vstack(X_balanced).astype(np.float32)
 y_bal = np.concatenate(y_balanced)
 
-# Augment — noise add karo
+# Augment — noise add karo (training set only)
+np.random.seed(42)
 X_aug = [X_bal]
 y_aug = [y_bal]
 
@@ -76,27 +94,17 @@ for _ in range(AUGMENT_FACTOR - 1):
     X_aug.append(X_bal + noise)
     y_aug.append(y_bal)
 
-X_final = np.vstack(X_aug)
-y_final = np.concatenate(y_aug)
+X_train = np.vstack(X_aug)
+y_train_aug = np.concatenate(y_aug)
 
-print(f"  ✅ Original rows : {len(df)}")
-print(f"  ✅ After augment : {len(X_final)}")
+y_train = to_categorical(y_train_aug, num_classes=len(labels))
+y_test  = to_categorical(y_test_enc, num_classes=len(labels))
 
-# ── Step 3: Prepare ───────────────────────────────
-print("\n[3/6] Data prepare ho raha hai...")
-
-y_cat = to_categorical(y_final, num_classes=len(labels))
-
-X_train, X_test, y_train, y_test = train_test_split(
-    X_final, y_cat,
-    test_size=0.15,
-    random_state=42,
-    stratify=y_final
-)
-
-print(f"  ✅ Train : {len(X_train)} rows")
-print(f"  ✅ Test  : {len(X_test)} rows")
-print(f"  ✅ Input shape: {X_train.shape[1]}")
+print(f"  ✅ Original rows      : {len(df)}")
+print(f"  ✅ Train (raw)        : {len(X_train_raw)} rows")
+print(f"  ✅ Train (augmented)  : {len(X_train)} rows")
+print(f"  ✅ Test (unaugmented) : {len(X_test)} rows")
+print(f"  ✅ Input shape        : {X_train.shape[1]}")
 
 # ── Step 4: Model ─────────────────────────────────
 print("\n[4/6] Model ban raha hai...")
