@@ -64,17 +64,15 @@ Deaf-Connect/
 
 ---
 
-## Local Setup & Run
+## Quick Start (Local Setup & Run)
 
 ```bash
 git clone https://github.com/AhmedAI-Engineer/Deaf-Connect.git
 cd Deaf-Connect
 pip install -r requirements.txt
-```
-
-> **Note:** `app_final.py` looks for `model/sign_model.h5`. Before running locally, either place `sign_model.h5` inside a `model/` directory or run `python train_model.py` to generate it:
-
-```bash
-mkdir -p model && cp sign_model.h5 model/sign_model.h5
 streamlit run app_final.py
 ```
+
+`app_final.py` automatically loads `./model/sign_model.h5` or falls back to `./sign_model.h5` in the repository root—no manual file copying is required. (Optionally run `python train_model.py` to retrain `model/sign_model.h5` from `data/dataset_filtered.csv`.)
+
+> **Headless / Cloud Limitation Note:** `app_final.py` relies on `cv2.VideoCapture` (local webcam) and `sounddevice` (local microphone), which require direct hardware access and do not work in headless or cloud server environments. For browser-based and web deployment usage, use the [Deaf-Connect-AI-FastAPI](https://github.com/AhmedAI-Engineer/Deaf-Connect-AI-FastAPI) backend together with the [Deaf-Connect-AI-Website](https://deaf-connect-ai-website.vercel.app/) web app.
